@@ -22,7 +22,7 @@ Deno.serve(async (request) => {
     return json(request, { ...result, message: result.created ? 'Estrazione completata.' : 'L’estrazione era già stata completata.' })
   } catch (error) {
     if (schedulerSecret && secureEqual(cronSecret, schedulerSecret) && errorMessage(error).includes('almeno due partecipanti')) {
-      return json(request, { status: 'waiting', message: 'Servono almeno due partecipanti verificati.' })
+      return json(request, { status: 'waiting', message: 'Servono almeno due partecipanti approvati per ciascun turno presente.' })
     }
     console.error('finalize-draw failed', errorMessage(error))
     return json(request, { message: errorMessage(error) }, 409)

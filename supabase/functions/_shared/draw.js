@@ -21,6 +21,23 @@ export function oneCycleDerangement(participantIds) {
   return shuffled.map((giver, index) => ({ giver_id: giver, receiver_id: shuffled[(index + 1) % shuffled.length] }))
 }
 
+export function oneCycleDerangementsByCourse(participants) {
+  if (!Array.isArray(participants)) throw new TypeError('Partecipanti non validi')
+  const groups = new Map()
+  for (const person of participants) {
+    if (!person || typeof person.id !== 'string' || !person.id) throw new Error('Ogni partecipante deve avere un identificativo')
+    const course = person.course
+    if (!['DIURNO', 'SERALE'].includes(course)) throw new Error('Assegna Diurno o Serale a ogni partecipante approvato prima dell’estrazione')
+    const group = groups.get(course) || []
+    group.push(person.id)
+    groups.set(course, group)
+  }
+  return [...groups.entries()].flatMap(([course, ids]) => {
+    if (ids.length < 2) throw new Error(`Servono almeno due partecipanti approvati nel turno ${course}`)
+    return oneCycleDerangement(ids)
+  })
+}
+
 export function randomToken(byteLength = 32) {
   const bytes = crypto.getRandomValues(new Uint8Array(byteLength))
   return bytesToBase64Url(bytes)

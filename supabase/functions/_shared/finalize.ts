@@ -1,4 +1,4 @@
-import { encryptToken, oneCycleDerangement, randomToken, hashToken } from './draw.js'
+import { encryptToken, oneCycleDerangementsByCourse, randomToken, hashToken } from './draw.js'
 import { fetchAllRows, isPastDeadline, serviceClient } from './supabase.ts'
 
 export async function finalizeDraw(client = serviceClient()) {
@@ -7,10 +7,10 @@ export async function finalizeDraw(client = serviceClient()) {
   if (stateError) throw stateError
   if (state.status === 'drawn') return { status: 'drawn', created: false, drawn_at: state.drawn_at, participant_count: state.participant_count }
 
-  const people = await fetchAllRows<{ id: string }>((start, end) => client.from('participants').select('id').not('verified_at', 'is', null).order('id').range(start, end))
-  if (!people || people.length < 2) throw new Error('Servono almeno due partecipanti verificati per avviare l’estrazione.')
+  const people = await fetchAllRows<{ id: string; course: 'DIURNO' | 'SERALE' | null }>((start, end) => client.from('participants').select('id,course').eq('status', 'APPROVED').not('verified_at', 'is', null).order('id').range(start, end))
+  if (!people || people.length < 2) throw new Error('Servono almeno due partecipanti approvati per avviare l’estrazione.')
 
-  const pairs = oneCycleDerangement(people.map((person) => person.id))
+  const pairs = oneCycleDerangementsByCourse(people)
   const rows = await Promise.all(pairs.map(async (pair) => {
     const token = randomToken()
     const encrypted = await encryptToken(token)

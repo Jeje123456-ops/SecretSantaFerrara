@@ -1,4 +1,4 @@
-import { appBaseUrl, confirmationEmail, revealEmail, sendEmail, type Participant } from '../_shared/email.ts'
+import { appBaseUrl, approvalRequestEmail, confirmationEmail, revealEmail, sendEmail, type Participant } from '../_shared/email.ts'
 import { decryptToken } from '../_shared/draw.js'
 import { errorMessage, json, preflight, secureEqual } from '../_shared/http.ts'
 import { serviceClient } from '../_shared/supabase.ts'
@@ -18,7 +18,7 @@ Deno.serve(async (request) => {
 
     const participantIds = [...new Set(jobs.map((job: { participant_id: string }) => job.participant_id))]
     const [{ data: people, error: peopleError }, { data: tokens, error: tokenError }] = await Promise.all([
-      client.from('participants').select('id,first_name,last_name,email,course,wishlist').in('id', participantIds),
+      client.from('participants').select('id,first_name,last_name,email,phone,phone_verified_at,created_at,course,wishlist,status').in('id', participantIds),
       client.from('reveal_tokens').select('participant_id,token_ciphertext,token_iv').in('participant_id', participantIds),
     ])
     if (peopleError) throw peopleError
@@ -28,21 +28,28 @@ Deno.serve(async (request) => {
     let sent = 0
     let failures = 0
 
-    for (const job of jobs as Array<{ job_id: string; participant_id: string; kind: 'confirmation' | 'reveal' }>) {
+    for (const job of jobs as Array<{ job_id: string; participant_id: string; kind: 'approval_request' | 'confirmation' | 'reveal' }>) {
       const person = byId.get(job.participant_id)
       try {
         if (!person) throw new Error('Partecipante non disponibile')
         let content: { subject: string; html: string; text: string }
-        if (job.kind === 'confirmation') {
+        let recipient = person.email
+        if (job.kind === 'approval_request') {
+          recipient = Deno.env.get('ADMIN_EMAIL') || ''
+          if (!recipient) throw new Error('Manca ADMIN_EMAIL')
+          content = approvalRequestEmail(person)
+        } else if (job.kind === 'confirmation') {
+          if (person.status !== 'APPROVED') throw new Error('La conferma è riservata alle iscrizioni approvate')
           content = confirmationEmail(person)
         } else {
+          if (person.status !== 'APPROVED') throw new Error('L’estrazione è riservata alle iscrizioni approvate')
           const stored = tokenById.get(job.participant_id)
           if (!stored) throw new Error('Token personale non disponibile')
           const token = await decryptToken(stored.token_ciphertext, stored.token_iv)
           const revealUrl = `${appBaseUrl()}/#/reveal?token=${encodeURIComponent(token)}`
           content = revealEmail(person, revealUrl)
         }
-        const providerId = await sendEmail(person.email, content.subject, content.html, content.text, `secret-santa/${job.kind}/${job.participant_id}`)
+        const providerId = await sendEmail(recipient, content.subject, content.html, content.text, `secret-santa/${job.kind}/${job.participant_id}`)
         const { error: updateError } = await client.from('email_jobs').update({ status: 'sent', provider_id: providerId, updated_at: new Date().toISOString(), last_error: null }).eq('id', job.job_id)
         if (updateError) throw updateError
         sent++

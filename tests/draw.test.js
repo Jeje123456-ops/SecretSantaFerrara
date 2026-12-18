@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { oneCycleDerangement, randomToken } from '../supabase/functions/_shared/draw.js'
+import { oneCycleDerangement, oneCycleDerangementsByCourse, randomToken } from '../supabase/functions/_shared/draw.js'
 
 test('ogni estrazione è una permutazione senza punti fissi e in un unico ciclo', () => {
   for (let count = 2; count <= 80; count++) {
@@ -31,6 +31,35 @@ test('rifiuta estrazioni impossibili e identificativi duplicati', () => {
   assert.throws(() => oneCycleDerangement([]), /almeno due/)
   assert.throws(() => oneCycleDerangement(['solo']), /almeno due/)
   assert.throws(() => oneCycleDerangement(['a', 'a']), /univoci/)
+})
+
+test('mantiene ogni abbinamento all’interno dello stesso turno', () => {
+  const people = [
+    { id: 'd1', course: 'DIURNO' }, { id: 'd2', course: 'DIURNO' }, { id: 'd3', course: 'DIURNO' },
+    { id: 's1', course: 'SERALE' }, { id: 's2', course: 'SERALE' },
+  ]
+  const pairs = oneCycleDerangementsByCourse(people)
+  const courseById = new Map(people.map(({ id, course }) => [id, course]))
+  assert.equal(pairs.length, people.length)
+  assert.ok(pairs.every(({ giver_id, receiver_id }) => courseById.get(giver_id) === courseById.get(receiver_id)))
+  for (const course of ['DIURNO', 'SERALE']) {
+    const ids = people.filter((person) => person.course === course).map((person) => person.id)
+    const groupPairs = pairs.filter((pair) => courseById.get(pair.giver_id) === course)
+    assert.deepEqual(new Set(groupPairs.map((pair) => pair.giver_id)), new Set(ids))
+    assert.deepEqual(new Set(groupPairs.map((pair) => pair.receiver_id)), new Set(ids))
+  }
+})
+
+test('blocca l’estrazione se un turno presente ha un solo approvato', () => {
+  assert.throws(() => oneCycleDerangementsByCourse([
+    { id: 'd1', course: 'DIURNO' }, { id: 'd2', course: 'DIURNO' }, { id: 's1', course: 'SERALE' },
+  ]), /almeno due partecipanti approvati nel turno SERALE/)
+})
+
+test('blocca l’estrazione se un partecipante approvato non ha un turno assegnato', () => {
+  assert.throws(() => oneCycleDerangementsByCourse([
+    { id: 'd1', course: 'DIURNO' }, { id: 'd2', course: 'DIURNO' }, { id: 'legacy', course: null },
+  ]), /Assegna Diurno o Serale a ogni partecipante approvato/)
 })
 
 test('genera token personali con formato URL-safe e alta entropia', () => {

@@ -3,7 +3,11 @@ export type Participant = {
   first_name: string
   last_name: string
   email: string
-  course: 'DIURNO' | 'SERALE'
+  phone?: string | null
+  phone_verified_at?: string | null
+  created_at?: string
+  status?: 'PENDING' | 'APPROVED' | 'REJECTED'
+  course?: 'DIURNO' | 'SERALE' | null
   wishlist?: string
 }
 
@@ -22,29 +26,55 @@ function button(url: string, label: string) {
   return `<table role="presentation" cellspacing="0" cellpadding="0" style="margin:25px auto"><tr><td align="center" bgcolor="#a93536" style="border-radius:4px"><a href="${escapeHtml(url)}" style="display:inline-block;padding:15px 23px;color:#fff;text-decoration:none;font-size:12px;font-weight:bold;letter-spacing:.5px">${escapeHtml(label)}</a></td></tr></table>`
 }
 
-export function verificationEmail(actionUrl: string) {
-  return frame('Conferma il tuo indirizzo email per completare l’iscrizione.', `
-    <div style="text-align:center;color:#987b45;font-size:10px;letter-spacing:2px;font-weight:bold">UN PASSO ANCORA</div>
-    <h1 style="font-family:Georgia,serif;font-size:30px;line-height:1.2;font-weight:normal;text-align:center;color:${pine};margin:12px 0 15px">Conferma la tua<br><em style="color:#a76c47">email scolastica.</em></h1>
-    <p style="font-size:14px;line-height:1.8;color:#68776c;text-align:center">Per completare la richiesta di partecipazione al Secret Santa Ferrara, conferma che questo indirizzo email è tuo.</p>
-    ${button(actionUrl, 'CONFERMA IL MIO INDIRIZZO')}
-    <p style="font-size:11px;line-height:1.7;color:#788479;text-align:center">Se non hai richiesto tu l’iscrizione, puoi ignorare questa email. Il link è personale: non condividerlo.</p>`)
+function italianDate(value?: string) {
+  return value ? new Date(value).toLocaleString('it-IT', { timeZone: 'Europe/Rome' }) : 'Non disponibile'
+}
+
+export function approvalRequestEmail(person: Participant) {
+  const fullName = `${person.first_name} ${person.last_name}`
+  const course = person.course === 'SERALE' ? 'Serale' : person.course === 'DIURNO' ? 'Diurno' : 'Non specificato'
+  const verifiedAt = italianDate(person.phone_verified_at)
+  const registeredAt = italianDate(person.created_at)
+  const subject = `Nuova richiesta Secret Santa · ${fullName}`
+  const html = frame('Nuova richiesta di iscrizione da controllare manualmente.', `
+    <div style="text-align:center;color:#987b45;font-size:10px;letter-spacing:2px;font-weight:bold">NUOVA RICHIESTA</div>
+    <h1 style="font-family:Georgia,serif;font-size:27px;font-weight:normal;line-height:1.25;text-align:center;color:${pine};margin:12px 0 18px">Controlla questa<br><em style="color:#a76c47">iscrizione.</em></h1>
+    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="font-size:13px;line-height:1.8;color:#52675a">
+      <tr><td style="padding:7px 0;font-weight:bold">Partecipante</td><td style="padding:7px 0">${escapeHtml(fullName)}</td></tr>
+      <tr><td style="padding:7px 0;font-weight:bold">Email personale</td><td style="padding:7px 0">${escapeHtml(person.email)}</td></tr>
+      <tr><td style="padding:7px 0;font-weight:bold">Turno frequentato</td><td style="padding:7px 0">${course}</td></tr>
+      <tr><td style="padding:7px 0;font-weight:bold">Telefono verificato</td><td style="padding:7px 0">${escapeHtml(person.phone || 'Non disponibile')}</td></tr>
+      <tr><td style="padding:7px 0;font-weight:bold">Registrazione</td><td style="padding:7px 0">${escapeHtml(registeredAt)}</td></tr>
+      <tr><td style="padding:7px 0;font-weight:bold">Verifica SMS</td><td style="padding:7px 0">Confermata · ${escapeHtml(verifiedAt)}</td></tr>
+    </table>
+    <p style="font-size:13px;line-height:1.8;color:#68776c;text-align:center;margin-top:22px">Apri il pannello organizzatori per approvare o rifiutare la richiesta.</p>`)
+  return { subject, html, text: `Nuova richiesta Secret Santa da controllare. Partecipante: ${fullName}. Email personale: ${person.email}. Turno frequentato: ${course}. Telefono verificato: ${person.phone || 'Non disponibile'}. Registrazione: ${registeredAt}. Verifica SMS confermata: ${verifiedAt}.` }
 }
 
 export function confirmationEmail(person: Participant) {
   const isEvening = person.course === 'SERALE'
-  const subject = `${isEvening ? '🌙' : '🎅'} Iscrizione confermata! Benvenuto nel Secret Santa Ferrara.`
-  const instructions = isEvening
-    ? `<li style="margin:0 0 10px">Dopo la chiusura riceverai un’altra email con il link per scoprire a chi fare il regalo.</li><li style="margin:0 0 10px">Prepara un pensiero rispettando il budget indicativo di 5–10 euro.</li><li style="margin:0 0 10px">Consegna il regalo entro lunedì 21 dicembre 2026: i rappresentanti passeranno durante le lezioni serali.</li><li style="margin:0 0 10px">Riceverai il tuo regalo entro martedì pomeriggio.</li>`
-    : `<li style="margin:0 0 10px">Dopo la chiusura riceverai un’altra email con il link per scoprire a chi fare il regalo.</li><li style="margin:0 0 10px">Prepara un pensiero rispettando il budget indicativo di 5–10 euro.</li><li style="margin:0 0 10px">Consegna il regalo entro martedì mattina ai rappresentanti incaricati della raccolta.</li><li style="margin:0 0 10px">Riceverai il tuo regalo martedì durante l’Assemblea d’Istituto, dopo la prima ora.</li>`
-  const shared = isEvening ? '<p style="padding:12px 14px;background:#edf0e9;border-left:3px solid #d0b468;font-size:12px;line-height:1.7;color:#586c5d">Anche gli studenti del serale partecipano alla stessa estrazione degli studenti del diurno.</p>' : ''
-  const html = frame('La tua iscrizione al Secret Santa Ferrara è confermata!', `
+  const deliveryHtml = isEvening
+    ? '<li style="margin:0 0 10px">Consegna il regalo entro lunedì 21 dicembre 2026: i rappresentanti passeranno durante le lezioni serali.</li><li style="margin:0 0 10px">Riceverai il tuo regalo entro martedì pomeriggio.</li>'
+    : person.course === 'DIURNO'
+    ? '<li style="margin:0 0 10px">Consegna il regalo ai rappresentanti entro martedì mattina.</li><li style="margin:0 0 10px">Riceverai il tuo regalo durante l’Assemblea d’Istituto, dopo la prima ora.</li>'
+    : '<li style="margin:0 0 10px">Segui le indicazioni dei rappresentanti per la consegna e il ritiro durante la festa.</li>'
+  const deliveryText = isEvening
+    ? 'Consegna il regalo entro lunedì 21 dicembre 2026: i rappresentanti passeranno durante le lezioni serali. Riceverai il tuo regalo entro martedì pomeriggio.'
+    : person.course === 'DIURNO'
+    ? 'Consegna il regalo ai rappresentanti entro martedì mattina. Riceverai il tuo regalo durante l’Assemblea d’Istituto, dopo la prima ora.'
+    : 'Segui le indicazioni dei rappresentanti per la consegna e il ritiro durante la festa.'
+  const subject = '🎄 La tua iscrizione è approvata · Secret Santa Ferrara'
+  const html = frame('La tua iscrizione al Secret Santa Ferrara è stata approvata.', `
     <p style="font-size:15px;color:${pine}">Ciao ${escapeHtml(person.first_name)}!</p>
-    <h1 style="font-family:Georgia,serif;font-size:27px;font-weight:normal;line-height:1.25;color:${pine};margin:8px 0 14px">La tua iscrizione è<br><em style="color:#a76c47">confermata!</em></h1>
-    <p style="font-size:13px;line-height:1.8;color:#68776c">Sei ufficialmente parte del Secret Santa dell’IISS F. Ferrara. Ecco cosa succede adesso:</p>
-    ${shared}<ol style="padding-left:20px;font-size:12px;line-height:1.75;color:#617166">${instructions}</ol>
-    <p style="font-size:13px;color:#a93536;font-weight:bold;text-align:center;margin-top:24px">Mi raccomando, mantieni segreta la tua identità! 🎄</p>`)
-  return { subject, html, text: `Ciao ${person.first_name}! La tua iscrizione al Secret Santa dell’IISS F. Ferrara è confermata. ${isEvening ? 'Consegna il regalo entro lunedì 21 dicembre 2026; i rappresentanti passeranno durante le lezioni serali. Riceverai il regalo entro martedì pomeriggio.' : 'Consegna il regalo entro martedì mattina ai rappresentanti. Riceverai il regalo durante l’Assemblea d’Istituto dopo la prima ora.'} Budget indicativo: 5–10 euro. Mantieni segreta la tua identità!` }
+    <h1 style="font-family:Georgia,serif;font-size:27px;font-weight:normal;line-height:1.25;color:${pine};margin:8px 0 14px">La tua iscrizione è<br><em style="color:#a76c47">approvata!</em></h1>
+    <p style="font-size:13px;line-height:1.8;color:#68776c">Grazie per esserti iscritto al Secret Santa dell’IISS F. Ferrara: sei dei nostri! Farai e riceverai un solo regalo nell’estrazione del tuo turno.</p>
+    <ol style="padding-left:20px;font-size:12px;line-height:1.75;color:#617166">
+      <li style="margin:0 0 10px">Prepara un pensiero con un budget indicativo di 5–10 euro.</li>
+      ${deliveryHtml}
+      <li style="margin:0 0 10px">Alla chiusura delle iscrizioni riceverai una seconda email con il link personale per scoprire a chi fare il regalo.</li>
+    </ol>
+    <p style="font-size:13px;color:#a93536;font-weight:bold;text-align:center;margin-top:24px">Per ora non c’è ancora nessun abbinamento: custodisci la sorpresa! 🎄</p>`)
+  return { subject, html, text: `Ciao ${person.first_name}! Grazie per esserti iscritto al Secret Santa dell’IISS F. Ferrara: la tua iscrizione è stata approvata. Prepara un pensiero da 5–10 euro. ${deliveryText} Alla chiusura riceverai una seconda email con un link personale per scoprire a chi fare il regalo. Per ora non c’è ancora nessun abbinamento.` }
 }
 
 export function revealEmail(person: Participant, revealUrl: string) {

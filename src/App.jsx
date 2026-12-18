@@ -1,19 +1,61 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowDown, ArrowRight, Check, ChevronDown, Clock3, Gift, Heart, LockKeyhole,
   Mail, Menu, Moon, ShieldCheck, Sparkles, Sun, X,
 } from 'lucide-react'
 import { getHashRoute, italianDeadline, registrationEnabled, supabase, supabaseReady } from './lib/supabase.js'
+import { normalizePersonalEmail, normalizePhone } from './lib/registration.js'
 
 const faqs = [
-  ['Chi può partecipare?', 'Tutte le studentesse e tutti gli studenti dell’IISS F. Ferrara, del corso diurno e del corso serale, con un indirizzo email istituzionale verificabile.'],
-  ['Diurno e serale fanno estrazioni diverse?', 'No: l’estrazione è unica. Puoi ricevere un regalo da una persona dell’altro corso e viceversa.'],
+  ['Come mi iscrivo?', 'Inserisci nome, cognome, email personale e telefono. Ti invieremo un codice SMS da verificare; poi la richiesta sarà controllata dagli organizzatori.'],
+  ['Quando saprò se sono stato ammesso?', 'Dopo la verifica del telefono, la richiesta resta in attesa. Riceverai un’email personale quando gli organizzatori avranno approvato l’iscrizione.'],
+  ['Diurno e serale fanno estrazioni diverse?', 'Sì. Gli abbinamenti restano all’interno del turno indicato: chi frequenta il Diurno riceve un destinatario del Diurno e chi frequenta il Serale uno del Serale.'],
   ['Quanto dovrebbe costare il regalo?', 'Il budget indicativo è tra 5 e 10 euro. Conta soprattutto il pensiero, non il prezzo.'],
-  ['Chi può leggere la mia lista dei desideri?', 'Soltanto la persona che ti è stata assegnata. La lista non è pubblica e non compare nella pagina di iscrizione.'],
   ['Quando saprò a chi fare il regalo?', 'Dopo la chiusura delle iscrizioni riceverai un’email personale con un link sicuro per scoprire il destinatario.'],
 ]
 
 const emailStatus = (status) => ({ sent: 'Inviata', sending: 'In corso', error: 'Errore', pending: 'In attesa' })[status] || 'In attesa'
+const turnstileSiteKey = import.meta.env.VITE_TURNSTILE_SITE_KEY || ''
+
+function TurnstileWidget({ onToken, resetKey }) {
+  const container = useRef(null)
+  const widgetId = useRef(null)
+
+  useEffect(() => {
+    if (!turnstileSiteKey) return
+    let active = true
+    const render = () => {
+      if (!active || !window.turnstile || !container.current || widgetId.current) return
+      widgetId.current = window.turnstile.render(container.current, {
+        sitekey: turnstileSiteKey,
+        theme: 'light',
+        callback: onToken,
+        'expired-callback': () => onToken(''),
+        'error-callback': () => onToken(''),
+      })
+    }
+    let script = document.querySelector('#secret-santa-turnstile')
+    if (!window.turnstile) {
+      if (!script) {
+        script = document.createElement('script')
+        script.id = 'secret-santa-turnstile'
+        script.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit'
+        script.async = true
+        script.defer = true
+        document.head.appendChild(script)
+      }
+      script.addEventListener('load', render)
+    } else render()
+    return () => {
+      active = false
+      script?.removeEventListener('load', render)
+      if (widgetId.current) window.turnstile?.remove(widgetId.current)
+      widgetId.current = null
+    }
+  }, [onToken, resetKey])
+
+  return turnstileSiteKey ? <div className="turnstile-widget" ref={container} /> : null
+}
 
 function Countdown() {
   const [now, setNow] = useState(Date.now())
@@ -58,10 +100,14 @@ function Header({ onJoin, route, onAdmin }) {
 }
 
 function RegistrationDialog({ close }) {
-  const [form, setForm] = useState({ first_name: '', last_name: '', email: '', course: '', wishlist: '', website: '', privacy_ack: false })
+  const [form, setForm] = useState({ first_name: '', last_name: '', email: '', phone: '', course: '' })
   const [loading, setLoading] = useState(false)
   const [message, setMessage] = useState('')
-  const [done, setDone] = useState(false)
+  const [stage, setStage] = useState('details')
+  const [otp, setOtp] = useState('')
+  const [captchaToken, setCaptchaToken] = useState('')
+  const [captchaResetKey, setCaptchaResetKey] = useState(0)
+  const handleCaptchaToken = useCallback((token) => setCaptchaToken(token), [])
   const update = (key) => (event) => setForm((old) => ({ ...old, [key]: event.target.value }))
 
   useEffect(() => {
@@ -70,21 +116,56 @@ function RegistrationDialog({ close }) {
     return () => window.removeEventListener('keydown', handleKey)
   }, [close])
 
-  async function submit(event) {
-    event.preventDefault()
+  async function requestCode(event) {
+    event?.preventDefault()
     setMessage('')
     if (!supabaseReady) return setMessage('Le iscrizioni online non sono ancora configurate. Riprova più avanti.')
     if (!registrationEnabled) return setMessage('Le iscrizioni saranno attivate dopo le autorizzazioni necessarie.')
     setLoading(true)
     try {
-      const { error } = await supabase.functions.invoke('register', { body: form })
+      const cleanForm = {
+        first_name: form.first_name.trim(),
+        last_name: form.last_name.trim(),
+        email: normalizePersonalEmail(form.email),
+        phone: normalizePhone(form.phone),
+        course: form.course,
+      }
+      if (!cleanForm.first_name || cleanForm.first_name.length > 70 || !cleanForm.last_name || cleanForm.last_name.length > 70) {
+        throw new Error('Inserisci nome e cognome (massimo 70 caratteri ciascuno).')
+      }
+      if (turnstileSiteKey && !captchaToken) throw new Error('Completa il controllo anti-robot prima di richiedere l’SMS.')
+      setForm(cleanForm)
+      const { error } = await supabase.functions.invoke('register', { body: { ...cleanForm, captchaToken } })
       if (error) {
         const details = await error.context?.json?.().catch(() => null)
         throw new Error(details?.message || error.message)
       }
-      setDone(true)
+      setStage('otp')
     } catch (error) {
       setMessage(error?.message || 'Non è stato possibile completare l’iscrizione. Riprova tra poco.')
+    } finally {
+      setLoading(false)
+      if (turnstileSiteKey) { setCaptchaToken(''); setCaptchaResetKey((value) => value + 1) }
+    }
+  }
+
+  async function verifyCode(event) {
+    event.preventDefault()
+    setMessage('')
+    setLoading(true)
+    try {
+      const { error: verifyError } = await supabase.auth.verifyOtp({ phone: form.phone, token: otp.trim(), type: 'sms' })
+      if (verifyError) throw new Error('Codice non valido o scaduto. Controllalo e riprova.')
+      const { data, error } = await supabase.functions.invoke('complete-verification', { body: {} })
+      if (error) {
+        const details = await error.context?.json?.().catch(() => null)
+        throw new Error(details?.message || 'Non è stato possibile salvare la richiesta verificata.')
+      }
+      if (data?.status !== 'PENDING') throw new Error('La verifica è riuscita, ma la richiesta non risulta in attesa di approvazione.')
+      setStage('done')
+      await supabase.auth.signOut({ scope: 'local' })
+    } catch (error) {
+      setMessage(error?.message || 'Non è stato possibile verificare il numero. Riprova.')
     } finally { setLoading(false) }
   }
 
@@ -96,25 +177,36 @@ function RegistrationDialog({ close }) {
         <h2>Stiamo preparando<br /><em>la sorpresa.</em></h2>
         <p>Le iscrizioni verranno aperte dopo l’approvazione dell’informativa privacy e l’attivazione dei servizi dell’iniziativa.</p>
         <button className="button button-outline" onClick={close}>Torna alla pagina</button>
-      </div> : !done ? <>
+      </div> : stage === 'details' ? <>
         <span className="eyebrow"><Sparkles size={14} /> IL TUO POSTO NELLA SORPRESA</span>
         <h2 id="signup-title">Partecipa al<br /><em>Secret Santa.</em></h2>
-        <p className="dialog-intro">Lascia i tuoi dati: ti invieremo un link di verifica all’indirizzo istituzionale.</p>
-        <form className="signup-form" onSubmit={submit}>
+        <p className="dialog-intro">Inserisci i tuoi dati: verificheremo il numero con un codice SMS prima di inviare la richiesta agli organizzatori.</p>
+        <form className="signup-form" onSubmit={requestCode}>
           <div className="form-row"><label>Nome<input autoComplete="given-name" required maxLength={70} value={form.first_name} onChange={update('first_name')} /></label><label>Cognome<input autoComplete="family-name" required maxLength={70} value={form.last_name} onChange={update('last_name')} /></label></div>
-          <label>Email istituzionale<input type="email" autoComplete="email" placeholder="nome@iissferrara.edu.it" required maxLength={254} value={form.email} onChange={update('email')} /></label>
-          <label>Corso<select required value={form.course} onChange={update('course')}><option value="">Seleziona il corso</option><option value="DIURNO">Diurno</option><option value="SERALE">Serale</option></select></label>
-          <label>Lista dei desideri <span className="optional">facoltativa</span><textarea rows="3" maxLength={500} placeholder="Idee, interessi o piccole indicazioni…" value={form.wishlist} onChange={update('wishlist')} /></label>
-          <label className="privacy-check"><input type="checkbox" required checked={form.privacy_ack} onChange={(event) => setForm((old) => ({ ...old, privacy_ack: event.target.checked }))} /><span>Ho letto l’<a href={`${import.meta.env.BASE_URL}privacy.html`} target="_blank" rel="noreferrer">informativa privacy</a> dell’iniziativa.</span></label>
-          <label className="honeypot" aria-hidden="true">Lascia vuoto<input tabIndex={-1} autoComplete="off" value={form.website} onChange={update('website')} /></label>
-          <p className="privacy-note"><ShieldCheck size={15} /> I tuoi dati servono solo per l’iniziativa. La lista dei desideri sarà visibile solo a chi ti pescherà.</p>
+          <label>Email personale<input type="email" autoComplete="email" placeholder="nome@email.it" required maxLength={254} value={form.email} onChange={update('email')} /></label>
+          <label>Numero di telefono<input type="tel" autoComplete="tel" inputMode="tel" placeholder="+39 333 1234567" required maxLength={24} value={form.phone} onChange={update('phone')} /></label>
+          <label>Turno frequentato<select required value={form.course} onChange={update('course')}><option value="">Seleziona il turno</option><option value="DIURNO">Diurno</option><option value="SERALE">Serale</option></select></label>
+          <TurnstileWidget onToken={handleCaptchaToken} resetKey={captchaResetKey} />
+          <p className="privacy-note"><ShieldCheck size={15} /> Useremo questi dati solo per l’iniziativa. Consulta l’<a href={`${import.meta.env.BASE_URL}privacy.html`} target="_blank" rel="noreferrer">informativa privacy</a>.</p>
           {message && <p className="form-error" role="alert">{message}</p>}
-          <button className="button button-red form-submit" type="submit" disabled={loading}>{loading ? 'Invio in corso…' : <>Invia la richiesta <ArrowRight size={17} /></>}</button>
+          <button className="button button-red form-submit" type="submit" disabled={loading}>{loading ? 'Invio SMS in corso…' : <>Invia codice SMS <ArrowRight size={17} /></>}</button>
+        </form>
+      </> : stage === 'otp' ? <>
+        <span className="eyebrow"><ShieldCheck size={14} /> VERIFICA DEL NUMERO</span>
+        <h2>Controlla i tuoi<br /><em>messaggi.</em></h2>
+        <p className="dialog-intro">Abbiamo inviato un codice SMS al numero <b>{form.phone}</b>. Inseriscilo per inviare la richiesta di iscrizione.</p>
+        <form className="signup-form" onSubmit={verifyCode}>
+          <label>Codice SMS<input inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6,8}" minLength={6} maxLength={8} required value={otp} onChange={(event) => setOtp(event.target.value.replace(/\D/g, ''))} /></label>
+          <TurnstileWidget onToken={handleCaptchaToken} resetKey={captchaResetKey} />
+          {message && <p className="form-error" role="alert">{message}</p>}
+          <button className="button button-red form-submit" type="submit" disabled={loading}>{loading ? 'Verifica in corso…' : <>Verifica e invia richiesta <ArrowRight size={17} /></>}</button>
+          <button className="admin-resend" type="button" disabled={loading} onClick={requestCode}>Invia di nuovo il codice</button>
+          <button className="admin-resend" type="button" disabled={loading} onClick={() => { setStage('details'); setMessage(''); setOtp('') }}>Modifica i dati</button>
         </form>
       </> : <div className="success-state">
-        <span className="success-icon"><Mail size={27} /></span><span className="eyebrow">UN PICCOLO PASSO ANCORA</span>
-        <h2>Controlla la<br /><em>tua casella.</em></h2>
-        <p>Se l’indirizzo può partecipare, riceverai un’email di verifica. Conferma l’indirizzo per completare l’iscrizione.</p>
+        <span className="success-icon"><Mail size={27} /></span><span className="eyebrow">RICHIESTA INVIATA</span>
+        <h2>Un ultimo<br /><em>controllo.</em></h2>
+        <p>Il numero è stato verificato e la richiesta è in attesa di approvazione. Ti invieremo un’email personale appena gli organizzatori avranno deciso.</p>
         <button className="button button-outline" onClick={close}>Ho capito</button>
       </div>}
     </section>
@@ -154,7 +246,7 @@ function Landing({ onJoin }) {
     <section className="intro-section section-wrap" id="iniziativa">
       <div className="section-side"><span className="section-index">01 / L’INIZIATIVA</span><span className="side-line" /></div>
       <div className="intro-content"><p className="eyebrow">UN PICCOLO GESTO, UNA GRANDE FESTA</p><h2>La magia del Natale<br />si fa <em>insieme.</em></h2><p className="lead">Secret Santa Ferrara è il nostro modo di rendere speciale l’attesa delle feste: un gioco semplice, una sorpresa da preparare con cura e una comunità che si ritrova.</p>
-        <div className="intro-note"><span className="note-star">✦</span><p>Un’unica estrazione mette insieme <b>diurno e serale</b>. Perché la scuola è una, e la sorpresa è più bella quando attraversa tutta la comunità.</p></div>
+        <div className="intro-note"><span className="note-star">✦</span><p>Il Secret Santa coinvolge <b>diurno e serale</b>, con abbinamenti separati per turno e le rispettive modalità di consegna.</p></div>
       </div>
       <div className="intro-stamp"><span>UN PENSIERO</span><b>✳</b><span>FATTO CON IL CUORE</span></div>
     </section>
@@ -163,16 +255,16 @@ function Landing({ onJoin }) {
       <div className="section-head"><div><span className="eyebrow">POCHI PASSI, TANTA ATTESA</span><h2>Come funziona<br /><em>il gioco.</em></h2></div><p>Tu porta il pensiero.<br />Al resto pensiamo insieme.</p></div>
       <div className="steps-grid">
         {[
-          ['01', 'Iscriviti', 'Compila il modulo con la tua email scolastica e verifica l’indirizzo dalla tua casella.'],
-          ['02', 'Ricevi il tuo nome', 'Dopo la chiusura, ti arriverà un link personale per scoprire chi riceverà il tuo regalo.'],
-          ['03', 'Scegli con cura', 'Prepara un pensiero da 5–10 euro. Se vuoi, lasciaci qualche idea nella lista dei desideri.'],
-          ['04', 'Condividi la magia', 'Consegna il pacchetto ai rappresentanti e aspetta la sorpresa durante la festa.'],
+          ['01', 'Iscriviti', 'Inserisci i tuoi dati e verifica il numero di telefono con il codice ricevuto via SMS.'],
+          ['02', 'Attendi conferma', 'Gli organizzatori controlleranno la richiesta e ti scriveranno all’email personale.'],
+          ['03', 'Ricevi il tuo nome', 'Dopo la chiusura, riceverai un link personale per scoprire a chi fare il regalo.'],
+          ['04', 'Condividi la magia', 'Prepara un pensiero da 5–10 euro e segui le indicazioni dei rappresentanti per la consegna.'],
         ].map(([n, title, copy]) => <article className="step-card" key={n}><div className="step-top"><span>{n}</span><span className="step-spark">✦</span></div><h3>{title}</h3><p>{copy}</p></article>)}
       </div>
-      <div className="rules-note"><Sparkles size={18} /><p><b>Regolamento:</b> partecipa con un’email scolastica verificata entro la scadenza; l’estrazione è unica e ognuno fa e riceve un solo regalo; il budget è indicativamente 5–10 euro. Mantieni segreta la tua identità e segui le indicazioni dei rappresentanti per l’etichetta del pacco.</p></div>
+      <div className="rules-note"><Sparkles size={18} /><p><b>Regolamento:</b> verifica il numero di telefono e attendi l’approvazione degli organizzatori; gli abbinamenti sono separati per turno e ognuno fa e riceve un solo regalo; il budget è indicativamente 5–10 euro. Mantieni segreta la tua identità e segui le indicazioni dei rappresentanti del tuo turno per la consegna.</p></div>
     </div></section>
 
-    <section className="courses-section section-wrap"><div className="courses-heading"><span className="eyebrow">UNA SOLA COMUNITÀ</span><h2>Diurno o serale.<br /><em>Il gioco è lo stesso.</em></h2><p>L’estrazione è unica: il tuo destinatario può frequentare l’altro corso, e anche chi ti farà un regalo potrebbe essere dall’altra parte della giornata.</p></div>
+    <section className="courses-section section-wrap"><div className="courses-heading"><span className="eyebrow">DUE TURNI, STESSA SORPRESA</span><h2>Diurno o serale.<br /><em>Il gioco è lo stesso.</em></h2><p>Gli abbinamenti si svolgono separatamente per turno: riceverai il nome di una persona del tuo stesso gruppo.</p></div>
       <div className="course-cards"><article className="course-card course-day"><div className="course-icon"><Sun size={21} /></div><span className="course-tag">IL MATTINO</span><h3>Diurno</h3><p>Regalo ai rappresentanti entro martedì mattina. Lo ricevi durante l’Assemblea d’Istituto, dopo la prima ora.</p><span className="course-scribble">☼</span></article><article className="course-card course-evening"><div className="course-icon"><Moon size={21} /></div><span className="course-tag">LA SERA</span><h3>Serale</h3><p>Consegna entro lunedì 21 dicembre: i rappresentanti passano durante le lezioni. Ricevi il tuo regalo entro martedì pomeriggio.</p><span className="course-scribble">☾</span></article></div>
     </section>
 
@@ -185,6 +277,7 @@ function Landing({ onJoin }) {
 }
 
 function DeliveryInstructions({ course }) {
+  if (!course) return <div className="delivery-instructions"><span className="eyebrow">CONSEGNA</span><p>Segui le indicazioni dei rappresentanti per la consegna del regalo e per il ritiro durante la festa.</p></div>
   if (course === 'SERALE') return <div className="delivery-instructions"><span className="eyebrow">CONSEGNA · CORSO SERALE</span><p>Consegna il regalo entro lunedì 21 dicembre 2026. I rappresentanti passeranno durante le lezioni. Riceverai il tuo regalo entro martedì pomeriggio.</p></div>
   return <div className="delivery-instructions"><span className="eyebrow">CONSEGNA · CORSO DIURNO</span><p>Consegna il regalo ai rappresentanti entro martedì mattina. Lo riceverai durante l’Assemblea d’Istituto, dopo la prima ora.</p></div>
 }
@@ -226,9 +319,14 @@ function AdminPage() {
   const [notice, setNotice] = useState('')
   const [data, setData] = useState(null)
   const [query, setQuery] = useState('')
+  const [statusFilter, setStatusFilter] = useState('ALL')
+  const [courseFilter, setCourseFilter] = useState('ALL')
   const [busy, setBusy] = useState(false)
   const [loginSent, setLoginSent] = useState(false)
   const [otp, setOtp] = useState('')
+  const [captchaToken, setCaptchaToken] = useState('')
+  const [captchaResetKey, setCaptchaResetKey] = useState(0)
+  const handleCaptchaToken = useCallback((token) => setCaptchaToken(token), [])
 
   useEffect(() => {
     if (!supabaseReady) return
@@ -244,19 +342,29 @@ function AdminPage() {
       const { data: result, error } = await supabase.functions.invoke('admin', { body: { action, ...extra } })
       if (error) throw error
       if (action === 'overview' || action === 'search') setData(result)
-      else { setNotice(result?.message || 'Operazione completata.'); await fetchAdmin('overview') }
+      else {
+        setNotice(result?.message || 'Operazione completata.')
+        const { data: refreshed, error: refreshError } = await supabase.functions.invoke('admin', { body: { action: 'search', query, status: statusFilter, course: courseFilter } })
+        if (refreshError) throw refreshError
+        setData(refreshed)
+      }
     } catch (e) { setNotice(e?.message || 'Accesso non autorizzato o servizio non disponibile.') }
     finally { setBusy(false) }
-  }, [])
+  }, [query, statusFilter, courseFilter])
 
-  useEffect(() => { if (session) fetchAdmin('overview') }, [session, fetchAdmin])
+  useEffect(() => { if (session) fetchAdmin('overview') }, [session])
 
   async function login(event) {
     event.preventDefault(); setBusy(true); setNotice('')
-    const { error } = await supabase.auth.signInWithOtp({ email, options: { shouldCreateUser: false } })
-    setBusy(false)
-    if (error) setNotice('Non è stato possibile inviare il codice. Controlla l’indirizzo o riprova.')
-    else setLoginSent(true)
+    if (turnstileSiteKey && !captchaToken) { setBusy(false); setNotice('Completa il controllo anti-robot prima di richiedere il codice.'); return }
+    try {
+      const { error } = await supabase.auth.signInWithOtp({ email, options: { shouldCreateUser: false, ...(captchaToken ? { captchaToken } : {}) } })
+      if (error) setNotice('Non è stato possibile inviare il codice. Controlla l’indirizzo o riprova.')
+      else setLoginSent(true)
+    } finally {
+      setBusy(false)
+      if (turnstileSiteKey) { setCaptchaToken(''); setCaptchaResetKey((value) => value + 1) }
+    }
   }
 
   async function verifyAdminCode(event) {
@@ -268,25 +376,33 @@ function AdminPage() {
 
   async function resendAdminCode() {
     setBusy(true); setNotice('')
-    const { error } = await supabase.auth.signInWithOtp({ email, options: { shouldCreateUser: false } })
-    setBusy(false)
-    if (error) setNotice('Non è stato possibile inviare un nuovo codice. Riprova tra poco.')
-    else setNotice('Se l’indirizzo è autorizzato, è stato inviato un nuovo codice.')
+    if (turnstileSiteKey && !captchaToken) { setBusy(false); setNotice('Completa il controllo anti-robot prima di richiedere un nuovo codice.'); return }
+    try {
+      const { error } = await supabase.auth.signInWithOtp({ email, options: { shouldCreateUser: false, ...(captchaToken ? { captchaToken } : {}) } })
+      if (error) setNotice('Non è stato possibile inviare un nuovo codice. Riprova tra poco.')
+      else setNotice('Se l’indirizzo è autorizzato, è stato inviato un nuovo codice.')
+    } finally {
+      setBusy(false)
+      if (turnstileSiteKey) { setCaptchaToken(''); setCaptchaResetKey((value) => value + 1) }
+    }
   }
+
+  const drawReady = Boolean(data && data.stats.approved_unassigned === 0 && [data.stats.approved_diurno, data.stats.approved_serale].every((count) => count === 0 || count >= 2))
 
   if (!supabaseReady) return <main className="admin-shell"><a href="#/" className="reveal-brand">SECRET SANTA <span>FERRARA</span></a><div className="admin-panel"><LockKeyhole /><h1>Area organizzatori</h1><p>Configura il collegamento a Supabase per accedere al pannello.</p><a className="text-link" href="#/">Torna alla homepage <ArrowRight size={15} /></a></div></main>
 
   return <main className="admin-shell"><a href="#/" className="reveal-brand">SECRET SANTA <span>FERRARA</span></a><div className="admin-panel">
-    {!session ? <><span className="eyebrow">ACCESSO RISERVATO</span><h1>Area<br /><em>organizzatori.</em></h1><p>Il codice di accesso viene inviato solo agli account autorizzati.</p>{!loginSent ? <form className="admin-login" onSubmit={login}><label>Email autorizzata<input type="email" required value={email} onChange={(e) => setEmail(e.target.value)} /></label><button className="button button-red" disabled={busy}>{busy ? 'Invio…' : <>Invia codice di accesso <ArrowRight size={16} /></>}</button></form> : <><p className="success-message"><Check size={17} /> Se l’indirizzo è autorizzato, riceverai un codice email.</p><form className="admin-login" onSubmit={verifyAdminCode}><label>Codice ricevuto<input inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6,8}" minLength={6} maxLength={8} required value={otp} onChange={(e) => setOtp(e.target.value)} /></label><button className="button button-red" disabled={busy}>{busy ? 'Verifica…' : <>Verifica e accedi <ArrowRight size={16} /></>}</button><button className="admin-resend" type="button" disabled={busy} onClick={resendAdminCode}>Invia un nuovo codice</button></form></>}{notice && <p className="form-error">{notice}</p>}</> : <>
+    {!session ? <><span className="eyebrow">ACCESSO RISERVATO</span><h1>Area<br /><em>organizzatori.</em></h1><p>Il codice di accesso viene inviato solo agli account autorizzati.</p>{!loginSent ? <form className="admin-login" onSubmit={login}><label>Email autorizzata<input type="email" required value={email} onChange={(e) => setEmail(e.target.value)} /></label><TurnstileWidget onToken={handleCaptchaToken} resetKey={captchaResetKey} /><button className="button button-red" disabled={busy}>{busy ? 'Invio…' : <>Invia codice di accesso <ArrowRight size={16} /></>}</button></form> : <><p className="success-message"><Check size={17} /> Se l’indirizzo è autorizzato, riceverai un codice email.</p><form className="admin-login" onSubmit={verifyAdminCode}><label>Codice ricevuto<input inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6,8}" minLength={6} maxLength={8} required value={otp} onChange={(e) => setOtp(e.target.value)} /></label><TurnstileWidget onToken={handleCaptchaToken} resetKey={captchaResetKey} /><button className="button button-red" disabled={busy}>{busy ? 'Verifica…' : <>Verifica e accedi <ArrowRight size={16} /></>}</button><button className="admin-resend" type="button" disabled={busy} onClick={resendAdminCode}>Invia un nuovo codice</button></form></>}{notice && <p className="form-error">{notice}</p>}</> : <>
       <div className="admin-title-row"><div><span className="eyebrow">GESTIONE INIZIATIVA</span><h1>Area<br /><em>organizzatori.</em></h1></div><button className="button button-outline" onClick={() => supabase.auth.signOut()}>Esci</button></div>
       {notice && <p className="admin-notice">{notice}</p>}
       {!data ? <p>{busy ? 'Caricamento…' : 'Impossibile caricare i dati.'}</p> : <>
-        <div className="admin-stats">{[['Iscritti', data.stats.total], ['Verificati', data.stats.verified], ['Da verificare', data.stats.pending], ['Diurno', data.stats.diurno], ['Serale', data.stats.serale]].map(([label, value]) => <div key={label}><b>{value}</b><span>{label}</span></div>)}</div>
+        <div className="admin-stats">{[['Richieste', data.stats.total], ['Approvati', data.stats.approved], ['In attesa', data.stats.pending], ['Rifiutati', data.stats.rejected], ['Approvati Diurno', data.stats.approved_diurno], ['Approvati Serale', data.stats.approved_serale], ...(data.stats.approved_unassigned ? [['Approvati senza turno', data.stats.approved_unassigned]] : [])].map(([label, value]) => <div key={label}><b>{value}</b><span>{label}</span></div>)}</div>
         <p className="campaign-state">Stato iniziativa: <b>{data.campaign.status === 'open' ? 'Iscrizioni aperte' : data.campaign.status === 'closed' ? 'Iscrizioni concluse' : 'Non ancora attivata'}</b><span> · Chiusura: {new Date(data.campaign.registration_closes_at).toLocaleString('it-IT', { timeZone: 'Europe/Rome' })}</span></p>
-        <div className="admin-controls"><form onSubmit={(e) => { e.preventDefault(); fetchAdmin('search', { query }) }}><input aria-label="Cerca uno studente" placeholder="Cerca per nome o email…" value={query} onChange={(e) => setQuery(e.target.value)} /><button className="button button-outline">Cerca</button></form>{data.draw.status !== 'drawn' && <button className="button button-red" disabled={busy || Date.now() < italianDeadline.getTime()} onClick={() => { if (window.confirm('Avviare l’estrazione definitiva? Questa operazione non può essere annullata.')) fetchAdmin('draw') }}>{busy ? 'In corso…' : 'Avvia estrazione'}</button>}</div>
+        <div className="admin-controls"><form onSubmit={(e) => { e.preventDefault(); fetchAdmin('search', { query, status: statusFilter, course: courseFilter }) }}><input aria-label="Cerca un partecipante" placeholder="Cerca per nome, email o telefono…" value={query} onChange={(e) => setQuery(e.target.value)} /><select aria-label="Filtra per stato" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}><option value="ALL">Tutti gli stati</option><option value="PENDING">In attesa</option><option value="APPROVED">Approvati</option><option value="REJECTED">Rifiutati</option></select><select aria-label="Filtra per turno" value={courseFilter} onChange={(e) => setCourseFilter(e.target.value)}><option value="ALL">Tutti i turni</option><option value="DIURNO">Diurno</option><option value="SERALE">Serale</option><option value="UNASSIGNED">Non specificato</option></select><button className="button button-outline">Filtra</button></form>{data.draw.status !== 'drawn' && <button className="button button-red" disabled={busy || !drawReady || Date.now() < italianDeadline.getTime()} onClick={() => { if (window.confirm('Avviare l’estrazione definitiva? Questa operazione non può essere annullata.')) fetchAdmin('draw') }}>{busy ? 'In corso…' : 'Avvia estrazione'}</button>}</div>
+        {!drawReady && data.draw.status !== 'drawn' && <p className="draw-status">{data.stats.approved_unassigned > 0 ? 'Assegna Diurno o Serale a ogni partecipante approvato senza turno prima di avviare l’estrazione.' : 'Per estrarre servono almeno due iscritti approvati in ogni turno presente.'}</p>}
         {data.draw.status === 'drawn' && <p className="draw-status"><Check size={16} /> Estrazione completata · {new Date(data.draw.drawn_at).toLocaleString('it-IT')}</p>}
-        {data.emailErrors?.length > 0 && <section className="email-errors"><h2>Invii da controllare <span>{data.emailErrors.length}</span></h2>{data.emailErrors.map((item) => <p key={`${item.participant_id}-${item.kind}`}><b>{item.kind === 'verification' ? 'Link di verifica' : item.kind === 'confirmation' ? 'Conferma iscrizione' : 'Link estrazione'}</b> · {item.last_error} <small>{item.attempts} tentativi</small></p>)}</section>}
-        <div className="table-wrap"><table><thead><tr><th>Studente</th><th>Email</th><th>Corso</th><th>Verifica</th><th>Email verifica</th><th>Email conferma</th><th>Email estrazione</th><th></th></tr></thead><tbody>{data.participants.map((person) => <tr key={person.id}><td>{person.first_name} {person.last_name}</td><td>{person.email}</td><td>{person.course}</td><td>{person.verified_at ? 'Verificata' : 'In attesa'}</td><td>{emailStatus(person.verification_email)}</td><td>{emailStatus(person.confirmation_email)}</td><td>{emailStatus(person.reveal_email)}</td><td>{data.draw.status !== 'drawn' && <button className="remove-button" onClick={() => { if (window.confirm(`Eliminare l’iscrizione di ${person.first_name} ${person.last_name}?`)) fetchAdmin('remove', { participant_id: person.id }) }}>Rimuovi</button>}</td></tr>)}</tbody></table>{data.participants.length === 0 && <p className="empty-list">Nessun partecipante trovato.</p>}</div>
+        {data.emailErrors?.length > 0 && <section className="email-errors"><h2>Invii da controllare <span>{data.emailErrors.length}</span></h2>{data.emailErrors.map((item) => <p key={`${item.participant_id}-${item.kind}`}><b>{item.kind === 'approval_request' ? 'Notifica agli organizzatori' : item.kind === 'confirmation' ? 'Email di approvazione' : item.kind === 'verification' ? 'Vecchia email di verifica' : 'Email di estrazione'}</b> · {item.last_error} <small>{item.attempts} tentativi</small></p>)}</section>}
+        <div className="table-wrap"><table><thead><tr><th>Partecipante</th><th>Email personale</th><th>Turno frequentato</th><th>Telefono verificato</th><th>Stato</th><th>Registrazione</th><th>Notifica admin</th><th>Email approvazione</th><th>Email estrazione</th><th>Azioni</th></tr></thead><tbody>{data.participants.map((person) => <tr key={person.id}><td>{person.first_name} {person.last_name}</td><td>{person.email}</td><td>{person.course === 'DIURNO' ? 'Diurno' : person.course === 'SERALE' ? 'Serale' : 'Non specificato'}</td><td>{person.phone || '—'}{person.phone_verified_at && <small className="verified-label">Verificato</small>}</td><td><span className={`participant-status status-${person.status.toLowerCase()}`}>{person.status === 'PENDING' ? 'In attesa' : person.status === 'APPROVED' ? 'Approvato' : 'Rifiutato'}</span></td><td>{new Date(person.created_at).toLocaleString('it-IT', { timeZone: 'Europe/Rome' })}</td><td>{emailStatus(person.approval_request_email)}</td><td>{emailStatus(person.confirmation_email)}</td><td>{emailStatus(person.reveal_email)}</td><td className="participant-actions">{person.status === 'PENDING' && <><button className="approve-button" disabled={busy} onClick={() => fetchAdmin('review', { participant_id: person.id, status: 'APPROVED' })}>Approva</button><button className="reject-button" disabled={busy} onClick={() => fetchAdmin('review', { participant_id: person.id, status: 'REJECTED' })}>Rifiuta</button></>}{data.draw.status !== 'drawn' && <button className="remove-button" disabled={busy} onClick={() => { if (window.confirm(`Eliminare la richiesta di ${person.first_name} ${person.last_name}?`)) fetchAdmin('remove', { participant_id: person.id }) }}>Rimuovi</button>}</td></tr>)}</tbody></table>{data.participants.length === 0 && <p className="empty-list">Nessuna richiesta trovata.</p>}</div>
       </>}
     </>}
   </div><footer className="reveal-footer">ACCESSO PROTETTO · IISS F. FERRARA</footer></main>
@@ -295,7 +411,6 @@ function AdminPage() {
 export default function App() {
   const [route, setRoute] = useState(getHashRoute)
   const [dialog, setDialog] = useState(false)
-  const [verifiedToast, setVerifiedToast] = useState(false)
   const onAdmin = () => { window.location.hash = '/admin' }
   const onJoin = () => {
     if (Date.now() > italianDeadline.getTime()) { window.location.hash = '/iscrizioni-concluse'; return }
@@ -308,20 +423,6 @@ export default function App() {
     return () => window.removeEventListener('hashchange', update)
   }, [])
 
-  useEffect(() => {
-    if (!supabaseReady) return
-    let handled = ''
-    const verify = async (session) => {
-      if (!session?.user?.id || handled === session.user.id || !session.user.email_confirmed_at) return
-      handled = session.user.id
-      const { error } = await supabase.functions.invoke('complete-verification', { body: {} })
-      if (!error) { setVerifiedToast(true); window.setTimeout(() => setVerifiedToast(false), 7000) }
-    }
-    supabase.auth.getSession().then(({ data }) => verify(data.session))
-    const { data: listener } = supabase.auth.onAuthStateChange((_event, session) => { window.setTimeout(() => verify(session), 0) })
-    return () => listener.subscription.unsubscribe()
-  }, [])
-
   const routeContent = useMemo(() => {
     if (route.path === '/reveal') return <RevealPage token={route.params.get('token') || ''} />
     if (route.path === '/admin') return <AdminPage />
@@ -332,6 +433,5 @@ export default function App() {
   return <>
     <div className="site-shell antialiased text-pine">{routeContent}</div>
     {dialog && <RegistrationDialog close={() => setDialog(false)} />}
-    {verifiedToast && <div className="toast"><Check size={18} /> Indirizzo verificato. La tua iscrizione è confermata.</div>}
   </>
 }
