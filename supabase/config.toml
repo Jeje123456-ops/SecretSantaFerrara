@@ -1,0 +1,17 @@
+[functions.register]
+verify_jwt = false
+
+[functions.complete-verification]
+verify_jwt = false
+
+[functions.process-queue]
+verify_jwt = false
+
+[functions.finalize-draw]
+verify_jwt = false
+
+[functions.reveal]
+verify_jwt = false
+
+[functions.admin]
+verify_jwt = false
