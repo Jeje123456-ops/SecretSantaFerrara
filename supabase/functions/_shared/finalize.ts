@@ -7,7 +7,7 @@ export async function finalizeDraw(client = serviceClient()) {
   if (stateError) throw stateError
   if (state.status === 'drawn') return { status: 'drawn', created: false, drawn_at: state.drawn_at, participant_count: state.participant_count }
 
-  const people = await fetchAllRows<{ id: string; course: 'DIURNO' | 'SERALE' | null }>((start, end) => client.from('participants').select('id,course').eq('status', 'APPROVED').not('verified_at', 'is', null).order('id').range(start, end))
+  const people = await fetchAllRows<{ id: string; course: 'DIURNO' | 'SERALE' | null }>((start, end) => client.from('participants').select('id,course').eq('status', 'APPROVED').order('id').range(start, end))
   if (!people || people.length < 2) throw new Error('Servono almeno due partecipanti approvati per avviare l’estrazione.')
 
   const pairs = oneCycleDerangementsByCourse(people)

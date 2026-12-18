@@ -20,8 +20,7 @@ supabase/
   config.toml                     Impostazioni di deploy Edge Functions
   migrations/                     Tabelle, trigger, RLS e RPC transazionali
   functions/
-    register/                     Validazione, rate limit e invio OTP SMS con Supabase Auth
-    complete-verification/        Conferma OTP e richiesta PENDING
+    register/                     Validazione, rate limit e creazione richiesta PENDING
     process-queue/                Notifica admin, email approvazione e rivelazione
     finalize-draw/                Chiusura e avvio schedulato dell’estrazione
     reveal/                       Verifica token e restituzione del solo destinatario
@@ -63,7 +62,7 @@ Il frontend usa Tailwind CSS 4 tramite il plugin Vite. La configurazione è in `
    npx supabase db push
    ```
 
-   In alternativa, esegui in ordine i file `supabase/migrations/*.sql` dal SQL Editor. La migrazione `20261218120000_phone_registration_approval.sql` aggiunge i campi e gli stati senza cancellare i partecipanti esistenti; `20261218133000_registration_course_groups.sql` salva il turno e separa gli abbinamenti Diurno e Serale.
+   In alternativa, esegui in ordine i file `supabase/migrations/*.sql` dal SQL Editor. Le migrazioni aggiungono stati e turni mantenendo i partecipanti esistenti; `20261218150000_registration_without_sms.sql` disattiva il vecchio flusso Auth/SMS e abilita l’inserimento diretto delle nuove richieste in stato `PENDING`.
 3. In **Authentication → URL Configuration**, configura il Site URL del sito GitHub Pages e autorizza il redirect esatto, ad esempio `https://PROPRIETARIO.github.io/SecretSantaFerrara/`. Aggiungi anche `http://localhost:5173/` per lo sviluppo locale.
 4. Mantieni attivo il provider email per il login amministrativo. Per un uso reale configura SMTP personalizzato tramite un mittente autorizzato; in **Auth → Email Templates → Magic Link**, usa il modello `supabase/templates/email_otp.html`, che invia un codice OTP.
 5. Crea ogni organizzatore in **Authentication → Users**, conferma il suo indirizzo e aggiungilo a `admin_users` dal SQL Editor:
@@ -76,15 +75,9 @@ Il frontend usa Tailwind CSS 4 tramite il plugin Vite. La configurazione è in `
 
    Il pannello non mostra mai le coppie dell’estrazione. Gli account amministrativi non devono essere iscritti come partecipanti.
 
-Le tabelle private non sono accessibili agli utenti anonimi. I partecipanti autenticati possono leggere solo la propria riga. Assegnazioni, token, lavori email e impostazioni hanno RLS attiva e nessuna policy client.
+Le tabelle private non sono accessibili agli utenti anonimi o ai partecipanti. Assegnazioni, token, lavori email e impostazioni hanno RLS attiva e nessuna policy client; il destinatario viene mostrato solo tramite il link personale.
 
-## 2. Configura la verifica SMS
-
-Nel Dashboard Supabase apri **Authentication → Sign In / Providers → Phone**, abilita il provider Phone e configura un provider SMS supportato (ad esempio Twilio, MessageBird o Vonage) con le sue credenziali. Il sito usa l’OTP reale di Supabase Auth: non crea una richiesta partecipante finché Supabase non conferma il codice.
-
-Configura i limiti di invio Auth. Se vuoi attivare CAPTCHA, crea un widget Cloudflare Turnstile, imposta la sua chiave segreta nel pannello CAPTCHA di Supabase e aggiungi la chiave pubblica a `VITE_TURNSTILE_SITE_KEY` in locale o alle variabili GitHub Actions. Il sito passa il token a Supabase sia per l’invio degli SMS sia per il login email amministrativo. Verifica prima con un numero di test/provider sandbox. Senza provider e credenziali, l’invio SMS restituisce un errore esplicito e non simula la verifica.
-
-## 3. Configura Resend e Supabase Functions
+## 2. Configura Resend e Supabase Functions
 
 Verifica su Resend un dominio di invio che l’Istituto è autorizzato a usare. Imposta `EMAIL_FROM` con un mittente di quel dominio, ad esempio `Secret Santa Ferrara <natale@tuodominio.it>`. Non utilizzare le credenziali degli account scolastici per spedire.
 
@@ -115,16 +108,15 @@ Distribuisci tutte le funzioni:
 
 ```bash
 npx supabase functions deploy register --project-ref PROJECT_REF
-npx supabase functions deploy complete-verification --project-ref PROJECT_REF
 npx supabase functions deploy process-queue --project-ref PROJECT_REF
 npx supabase functions deploy finalize-draw --project-ref PROJECT_REF
 npx supabase functions deploy reveal --project-ref PROJECT_REF
 npx supabase functions deploy admin --project-ref PROJECT_REF
 ```
 
-`ADMIN_EMAIL` è il destinatario della notifica per ogni richiesta verificata. `RESEND_API_KEY` e `EMAIL_FROM` servono per la notifica amministrativa, l’email di approvazione e quella con il link di estrazione. Resend riceve chiavi di idempotenza stabili per evitare duplicati nei retry.
+`ADMIN_EMAIL` è il destinatario della notifica per ogni richiesta ricevuta. `RESEND_API_KEY` e `EMAIL_FROM` servono per la notifica amministrativa, l’email di approvazione e quella con il link di estrazione. Resend riceve chiavi di idempotenza stabili per evitare duplicati nei retry.
 
-## 4. Pianifica le operazioni automatiche
+## 3. Pianifica le operazioni automatiche
 
 Supabase Cron avvia una chiamata al minuto per controllare la chiusura e una per processare la coda email. In `supabase/scheduler.sql` sostituisci i tre placeholder e poi esegui il file nel SQL Editor. Inserisci nel Vault:
 
@@ -134,13 +126,13 @@ Supabase Cron avvia una chiamata al minuto per controllare la chiusura e una per
 
 La chiamata di estrazione prima della scadenza non modifica dati. Dopo la scadenza, riprova finché ci sono almeno due partecipanti approvati. La coda invia al massimo 20 email per esecuzione e riprova gli invii falliti.
 
-## 5. Abilita le iscrizioni solo dopo l’approvazione
+## 4. Abilita le iscrizioni solo dopo l’approvazione
 
 Prima di raccogliere dati:
 
 1. Completa e fai approvare `privacy.html`, inclusi titolare, contatti privacy/DPO, base giuridica, periodo di conservazione e fornitori autorizzati.
-2. Ottieni l’autorizzazione dell’Istituto per il trattamento di email personali e numeri di telefono, l’invio di SMS e l’iniziativa.
-3. Configura provider SMS, Resend e l’autenticazione amministrativa; verifica il flusso con recapiti di test autorizzati.
+2. Ottieni l’autorizzazione dell’Istituto per il trattamento di email personali e numeri di telefono e per l’iniziativa.
+3. Configura Resend e l’autenticazione amministrativa; verifica la registrazione e l’approvazione con recapiti di test autorizzati.
 4. Solo allora aggiorna il record di configurazione nel database:
 
    ```sql
@@ -153,7 +145,7 @@ Prima di raccogliere dati:
 
 La scadenza è il 18 dicembre 2026 alle 23:59:59 nel fuso `Europe/Rome`. Il database usa il timestamp con fuso orario; l’estrazione non parte prima della chiusura.
 
-## 6. Pubblica su GitHub Pages
+## 5. Pubblica su GitHub Pages
 
 1. Crea un repository GitHub e carica il progetto sul branch `main` o `master`.
 2. In **Settings → Pages**, seleziona **GitHub Actions** come sorgente.
@@ -170,11 +162,11 @@ Il workflow usa Node 24, Vite 8 e Tailwind 4; Vite gestisce la pubblicazione nel
 
 ## Sicurezza e funzionamento
 
-- Il modulo richiede nome, cognome, email personale, telefono e turno frequentato (Diurno o Serale). Il turno è obbligatorio ed è salvato in `participants.course`; il numero viene normalizzato in formato internazionale E.164.
-- La registrazione è disattivata nel database finché `activation_approved` e `registration_enabled` non sono entrambi veri. Un trigger convalida i dati e l’intent monouso; un secondo trigger crea la richiesta `PENDING` solo dopo la conferma OTP SMS.
-- Il telefono è univoco nella tabella partecipanti. Il rate limit è applicato dal backend per telefono e IP; Supabase Auth applica i propri limiti SMS.
+- Il modulo richiede nome, cognome, email personale, telefono e turno frequentato (Diurno o Serale). Il turno è obbligatorio ed è salvato in `participants.course`; il numero viene normalizzato in formato internazionale E.164 e usato come recapito.
+- La registrazione è disattivata nel database finché `activation_approved` e `registration_enabled` non sono entrambi veri. La funzione server valida i dati e inserisce direttamente la richiesta `PENDING`, senza autenticazione o SMS.
+- Telefono ed email sono univoci nella tabella partecipanti. Il rate limit è applicato dal backend per telefono e IP.
 - Gli stati `PENDING`, `APPROVED` e `REJECTED` sono modificabili solo dal pannello server-side autenticato. L’approvazione accoda un’email personale senza mostrare l’abbinamento.
-- La procedura di estrazione considera esclusivamente partecipanti `APPROVED` con telefono verificato.
+- La procedura di estrazione considera esclusivamente partecipanti `APPROVED`.
 - L’estrazione produce un ciclo casuale separato per ciascun turno. Nessun abbinamento può attraversare Diurno e Serale; anche il commit PostgreSQL verifica questa regola, insieme a copertura, unicità e assenza di auto-assegnazioni, in una transazione. Ogni turno presente deve avere almeno due partecipanti approvati e ogni approvato deve avere un turno assegnato. Le istruzioni e le scadenze di consegna restano specifiche per turno. Una volta completata, ogni esecuzione successiva riusa il risultato esistente.
 - I token personali hanno 256 bit casuali. Nel database si conserva l’hash per la verifica e una copia cifrata AES-GCM per poter ritentare l’invio email; la chiave di cifratura resta nelle Edge Function.
 - Il link personale è un bearer token: chiunque riceva o inoltri quel link può aprire la rivelazione. La pagina non legge il destinatario prima del clic sul dado e la funzione restituisce solo il destinatario relativo a quel token.
@@ -183,4 +175,4 @@ Il workflow usa Node 24, Vite 8 e Tailwind 4; Vite gestisce la pubblicazione nel
 
 ## Verifiche
 
-`npm test` verifica l’algoritmo di estrazione, la normalizzazione email/telefono e il contenuto delle email generate; `npm run build` verifica il bundle statico. I flussi Supabase/Auth, invio effettivo SMS/Resend, Cron, ruoli e permessi reali richiedono provider configurati e un progetto di staging: non sono dichiarati verificati finché non vengono provati in quell’ambiente.
+`npm test` verifica l’algoritmo di estrazione, la normalizzazione email/telefono e il contenuto delle email generate; `npm run build` verifica il bundle statico. I flussi Supabase, il login email amministrativo, l’invio effettivo Resend, Cron, ruoli e permessi reali richiedono configurazione e un progetto di staging: non sono dichiarati verificati finché non vengono provati in quell’ambiente.

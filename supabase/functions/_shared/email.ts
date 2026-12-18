@@ -4,7 +4,6 @@ export type Participant = {
   last_name: string
   email: string
   phone?: string | null
-  phone_verified_at?: string | null
   created_at?: string
   status?: 'PENDING' | 'APPROVED' | 'REJECTED'
   course?: 'DIURNO' | 'SERALE' | null
@@ -33,7 +32,6 @@ function italianDate(value?: string) {
 export function approvalRequestEmail(person: Participant) {
   const fullName = `${person.first_name} ${person.last_name}`
   const course = person.course === 'SERALE' ? 'Serale' : person.course === 'DIURNO' ? 'Diurno' : 'Non specificato'
-  const verifiedAt = italianDate(person.phone_verified_at)
   const registeredAt = italianDate(person.created_at)
   const subject = `Nuova richiesta Secret Santa · ${fullName}`
   const html = frame('Nuova richiesta di iscrizione da controllare manualmente.', `
@@ -43,12 +41,11 @@ export function approvalRequestEmail(person: Participant) {
       <tr><td style="padding:7px 0;font-weight:bold">Partecipante</td><td style="padding:7px 0">${escapeHtml(fullName)}</td></tr>
       <tr><td style="padding:7px 0;font-weight:bold">Email personale</td><td style="padding:7px 0">${escapeHtml(person.email)}</td></tr>
       <tr><td style="padding:7px 0;font-weight:bold">Turno frequentato</td><td style="padding:7px 0">${course}</td></tr>
-      <tr><td style="padding:7px 0;font-weight:bold">Telefono verificato</td><td style="padding:7px 0">${escapeHtml(person.phone || 'Non disponibile')}</td></tr>
+      <tr><td style="padding:7px 0;font-weight:bold">Telefono</td><td style="padding:7px 0">${escapeHtml(person.phone || 'Non disponibile')}</td></tr>
       <tr><td style="padding:7px 0;font-weight:bold">Registrazione</td><td style="padding:7px 0">${escapeHtml(registeredAt)}</td></tr>
-      <tr><td style="padding:7px 0;font-weight:bold">Verifica SMS</td><td style="padding:7px 0">Confermata · ${escapeHtml(verifiedAt)}</td></tr>
     </table>
     <p style="font-size:13px;line-height:1.8;color:#68776c;text-align:center;margin-top:22px">Apri il pannello organizzatori per approvare o rifiutare la richiesta.</p>`)
-  return { subject, html, text: `Nuova richiesta Secret Santa da controllare. Partecipante: ${fullName}. Email personale: ${person.email}. Turno frequentato: ${course}. Telefono verificato: ${person.phone || 'Non disponibile'}. Registrazione: ${registeredAt}. Verifica SMS confermata: ${verifiedAt}.` }
+  return { subject, html, text: `Nuova richiesta Secret Santa da controllare. Partecipante: ${fullName}. Email personale: ${person.email}. Turno frequentato: ${course}. Telefono: ${person.phone || 'Non disponibile'}. Registrazione: ${registeredAt}.` }
 }
 
 export function confirmationEmail(person: Participant) {

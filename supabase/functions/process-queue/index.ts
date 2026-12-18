@@ -18,7 +18,7 @@ Deno.serve(async (request) => {
 
     const participantIds = [...new Set(jobs.map((job: { participant_id: string }) => job.participant_id))]
     const [{ data: people, error: peopleError }, { data: tokens, error: tokenError }] = await Promise.all([
-      client.from('participants').select('id,first_name,last_name,email,phone,phone_verified_at,created_at,course,wishlist,status').in('id', participantIds),
+      client.from('participants').select('id,first_name,last_name,email,phone,created_at,course,wishlist,status').in('id', participantIds),
       client.from('reveal_tokens').select('participant_id,token_ciphertext,token_iv').in('participant_id', participantIds),
     ])
     if (peopleError) throw peopleError

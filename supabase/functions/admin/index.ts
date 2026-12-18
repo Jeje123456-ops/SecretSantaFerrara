@@ -9,7 +9,7 @@ async function overview(client: ReturnType<typeof serviceClient>, query = '', st
   if (!validStatuses.has(status)) throw new Error('Filtro di stato non valido.')
   if (!validCourses.has(course)) throw new Error('Filtro turno non valido.')
   const [participants, jobs, { data: draw, error: drawError }, { data: campaign, error: campaignError }] = await Promise.all([
-    fetchAllRows((start, end) => client.from('participants').select('id,first_name,last_name,email,phone,course,wishlist,status,created_at,verified_at,phone_verified_at,approved_at,rejected_at').order('created_at', { ascending: false }).range(start, end)),
+    fetchAllRows((start, end) => client.from('participants').select('id,first_name,last_name,email,phone,course,wishlist,status,created_at,approved_at,rejected_at').order('created_at', { ascending: false }).range(start, end)),
     fetchAllRows((start, end) => client.from('email_jobs').select('participant_id,kind,status,last_error,attempts,updated_at').order('created_at').range(start, end)),
     client.from('draw_status').select('status,drawn_at,participant_count').eq('id', true).single(),
     client.from('campaign_settings').select('activation_approved,registration_enabled,registration_closes_at').eq('id', true).single(),
@@ -19,7 +19,7 @@ async function overview(client: ReturnType<typeof serviceClient>, query = '', st
 
   const people = participants || []
   const allJobs = jobs || []
-  const approvedPeople = people.filter((person) => person.status === 'APPROVED' && Boolean(person.verified_at))
+  const approvedPeople = people.filter((person) => person.status === 'APPROVED')
   const normalizedQuery = query.toLocaleLowerCase('it')
   const visible = people.filter((person) => {
     const matchesStatus = status === 'ALL' || person.status === status
@@ -90,8 +90,9 @@ Deno.serve(async (request) => {
       if (await isPastDeadline(client)) return json(request, { message: 'Le iscrizioni sono chiuse: non è più possibile modificare i partecipanti.' }, 409)
       const id = String(body.participant_id || '')
       if (!/^[0-9a-f-]{36}$/i.test(id)) return json(request, { message: 'Partecipante non valido.' }, 400)
-      const { error } = await client.auth.admin.deleteUser(id)
+      const { data: removed, error } = await client.from('participants').delete().eq('id', id).select('id').maybeSingle()
       if (error) throw error
+      if (!removed) return json(request, { message: 'Richiesta non trovata.' }, 404)
       return json(request, { message: 'Richiesta rimossa.' })
     }
     if (action === 'draw') {

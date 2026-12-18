@@ -1,9 +1,6 @@
 [functions.register]
 verify_jwt = false
 
-[functions.complete-verification]
-verify_jwt = false
-
 [functions.process-queue]
 verify_jwt = false
 
