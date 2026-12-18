@@ -125,7 +125,7 @@ begin
     raise exception 'La lista dei desideri supera il limite consentito';
   end if;
   if coalesce(new.raw_user_meta_data ->> 'privacy_ack', 'false') <> 'true' then
-    raise exception 'È necessario confermare la lettura dell’informativa';
+    raise exception 'È necessario confermare la lettura della privacy';
   end if;
   update public.registration_intents
     set consumed_at = now()
@@ -218,7 +218,7 @@ set search_path = public, pg_temp
 as $$
 begin
   if old.email is distinct from new.email and exists (select 1 from public.participants where id = old.id) then
-    raise exception 'L’email usata per l’iscrizione non può essere modificata';
+    raise exception 'Indirizzo email di iscrizione non modificabile';
   end if;
   return new;
 end;
